@@ -46,6 +46,14 @@ a = Analysis(
     noarchive=False,
     optimize=1,
 )
+# Qt on Windows uses Schannel. The Qt collection hook may discover an
+# unpinned OpenSSL pair on the build host's PATH. Keep CPython's own
+# libssl-3.dll/libcrypto-3.dll for _ssl and _hashlib.
+excluded_tls = {"qopensslbackend.dll", "libssl-3-x64.dll", "libcrypto-3-x64.dll"}
+a.binaries = [item for item in a.binaries if Path(item[0]).name.lower() not in excluded_tls]
+a.datas = [item for item in a.datas if Path(item[0]).name.lower() not in excluded_tls]
+if not any(Path(item[0]).name.lower() == "qschannelbackend.dll" for item in a.binaries):
+    raise RuntimeError("Windows Qt Schannel TLS plugin is missing from the main executable")
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,

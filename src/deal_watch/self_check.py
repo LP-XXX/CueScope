@@ -18,7 +18,9 @@ from pathlib import Path
 VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+$")
 
 
-def run_self_check(app, base_dir: Path, report_path: Path | None) -> int:
+def run_self_check(
+    app, base_dir: Path, report_path: Path | None, *, qq_wss_fixture: Path | None = None,
+) -> int:
     from PySide6.QtCore import QTimer
 
     from . import __version__
@@ -86,6 +88,10 @@ def run_self_check(app, base_dir: Path, report_path: Path | None) -> int:
             if matching_recipient(packet, "private", "fixture") != "synthetic_self":
                 raise RuntimeError("QQ pairing module failed offline check")
             report["qq_pairing_module"] = True
+            if qq_wss_fixture is not None:
+                from .qq_tls_check import check_encrypted_binding
+
+                report["qq_wss_check"] = check_encrypted_binding(qq_wss_fixture)
             window = MainWindow(base_dir)
             window.show()
             if window.pages.count() != 4 or window.records_tabs.count() != 2:

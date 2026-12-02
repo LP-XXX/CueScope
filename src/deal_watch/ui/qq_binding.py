@@ -5,15 +5,26 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import sys
 import threading
+from functools import cache
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import QEventLoop, QThread, QTimer, QUrl, Signal
+from PySide6.QtNetwork import QSslSocket
 from PySide6.QtWebSockets import QWebSocket
 
 from ..qq_notify import QQ_API, QQAccess, _check_qq, _request
 
 _workers = set()
+
+
+@cache
+def binding_tls_ready() -> bool:
+    """Select the OS TLS provider before Qt creates its first SSL object."""
+    if sys.platform == "win32" and not QSslSocket.setActiveBackend("schannel"):
+        return False
+    return QSslSocket.supportsSsl()
 
 
 def start_binding(worker):
@@ -60,6 +71,9 @@ class BindingThread(QThread):
 
     def run(self):
         try:
+            if not binding_tls_ready():
+                raise ValueError("无法启用安全连接。请完整解压 CueScope 便携包，核对 Windows TLS 组件后再试。")
+
             def check():
                 if self.cancelled.is_set():
                     raise ValueError("绑定已取消")
@@ -91,6 +105,12 @@ class BindingThread(QThread):
         seq = None
         bound = ""
         authenticated = False
+        certificate_error = False
+
+        def reject_certificate(_errors):
+            nonlocal certificate_error
+            certificate_error = True
+            loop.quit()
 
         def send(op, data):
             socket.sendTextMessage(json.dumps({"op": op, "d": data}))
@@ -124,6 +144,7 @@ class BindingThread(QThread):
         socket.textMessageReceived.connect(receive)
         socket.disconnected.connect(loop.quit)
         socket.errorOccurred.connect(loop.quit)
+        socket.sslErrors.connect(reject_certificate)
         heartbeat.timeout.connect(lambda: send(1, seq))
         cancellation.timeout.connect(lambda: loop.quit() if self.cancelled.is_set() else None)
         timeout.timeout.connect(loop.quit)
@@ -139,5 +160,7 @@ class BindingThread(QThread):
             return
         if bound:
             self.matched.emit(bound)
+        elif certificate_error:
+            self.failed.emit("无法验证 QQ 网关的 TLS 证书，请核对 Windows 时间和网络。")
         else:
             self.failed.emit("绑定超时或连接已断开，请检查机器人 WebSocket 订阅和网络后重试")

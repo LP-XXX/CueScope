@@ -18,13 +18,20 @@ def load(name):
     return module
 
 
-def archive_at(tmp_path, *, readme="[Guide](QUICK_START.md)", omit=None, stale_identity=False):
+WSS_RESULT = {"backend": "schannel", "bound": True, "untrusted_rejected": True}
+TLS_FILES = {"_internal/PySide6/plugins/tls/qschannelbackend.dll": b"schannel",
+             "_internal/libcrypto-3.dll": b"cpython crypto", "_internal/libssl-3.dll": b"cpython ssl"}
+
+
+def archive_at(tmp_path, *, readme="[Guide](QUICK_START.md)", omit=None, stale_identity=False,
+               qq_wss_check=None, extra_files=None):
     version = load("build_release").VERSION
     folder = f"CueScope-{version}"
     archive = tmp_path / f"{folder}-win-x64.zip"
     files = {"README.md": readme.encode(), "QUICK_START.md": b"offline setup", "VALIDATION.md": b"short test",
              "THIRD_PARTY_NOTICES.md": b"third party", "CueScope.exe": b"stub exe",
              "capture-component/DealWatchCapture.exe": b"stub component", "validation/source-snapshot.json": b"{}"}
+    files.update(extra_files or {})
     def digest(name):
         return hashlib.sha256(files[name]).hexdigest()
     files["validation/build-info.json"] = json.dumps({
@@ -41,6 +48,8 @@ def archive_at(tmp_path, *, readme="[Guide](QUICK_START.md)", omit=None, stale_i
         f"capture-pool-self-test-{version}": {"passed": True, "captured_frames": 0, "remaining_processes": 0,
                                                "ready_workers": 2},
     }
+    if qq_wss_check is not None:
+        evidence[f"package-smoke-{version}"]["qq_wss_check"] = qq_wss_check
     for name, report in evidence.items():
         files[f"validation/{name}.json"] = json.dumps(report).encode()
     files["SHA256SUMS.txt"] = "".join(f"{digest(name)}  {name}\n" for name in files if name != omit).encode()
@@ -58,6 +67,51 @@ def test_verify_zip_without_executing(tmp_path):
     assert summary["archive_sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
     assert summary["offline_test_counts"]["tests"] == 2
     assert "synthetic-private-path" not in json.dumps(summary)
+
+
+def test_legacy_archive_requires_wss_evidence_for_encrypted_gate(tmp_path):
+    with pytest.raises(ValueError, match="Missing verified QQ WSS pairing and certificate rejection"):
+        load("check_release").verify_archive(archive_at(tmp_path), require_qq_wss=True)
+
+
+def test_encrypted_archive_reports_verified_binding(tmp_path):
+    archive = archive_at(tmp_path, qq_wss_check=WSS_RESULT, extra_files=TLS_FILES)
+    assert load("check_release").verify_archive(archive, require_qq_wss=True)["qq_wss_check"] == WSS_RESULT
+
+
+@pytest.mark.parametrize("invalid", [{"backend": "openssl"}, {"bound": False}, {"untrusted_rejected": False}])
+def test_invalid_wss_evidence_is_rejected_even_without_explicit_gate(tmp_path, invalid):
+    archive = archive_at(tmp_path, qq_wss_check={**WSS_RESULT, **invalid}, extra_files=TLS_FILES)
+    with pytest.raises(ValueError, match="Missing verified QQ WSS"):
+        load("check_release").verify_archive(archive)
+
+
+@pytest.mark.parametrize("missing", TLS_FILES)
+def test_missing_required_tls_dll_is_rejected(tmp_path, missing):
+    files = {path: data for path, data in TLS_FILES.items() if path != missing}
+    archive = archive_at(tmp_path, qq_wss_check=WSS_RESULT, extra_files=files)
+    with pytest.raises(ValueError, match="Unexpected Qt TLS payload"):
+        load("check_release").verify_archive(archive, require_qq_wss=True)
+
+
+@pytest.mark.parametrize("dll", ["QOpenSSLBackend.dll", "libssl-3-x64.dll", "libcrypto-3-x64.dll"])
+def test_external_qt_tls_dll_is_rejected(tmp_path, dll):
+    archive = archive_at(tmp_path, qq_wss_check=WSS_RESULT,
+                         extra_files={**TLS_FILES, f"_internal/nested/{dll}": b"unexpected"})
+    with pytest.raises(ValueError, match="Unexpected Qt TLS payload"):
+        load("check_release").verify_archive(archive, require_qq_wss=True)
+
+
+def test_extracted_executable_must_reproduce_wss_evidence(tmp_path, monkeypatch):
+    module = load("check_release")
+    archive = archive_at(tmp_path, qq_wss_check=WSS_RESULT, extra_files=TLS_FILES)
+    def smoke_without_wss(exe, report, *, cwd):
+        assert exe.is_file() and cwd.is_dir()
+        report.write_text(json.dumps({"passed": True, "frozen": True, "version": load("build_release").VERSION}),
+                          encoding="utf-8")
+    monkeypatch.setattr(module, "smoke_with_wss", smoke_without_wss)
+    with pytest.raises(ValueError, match="Extracted program failed its QQ WSS regression"):
+        module.verify_archive(archive, smoke=True, require_qq_wss=True)
 
 
 @pytest.mark.parametrize("options,reason", [

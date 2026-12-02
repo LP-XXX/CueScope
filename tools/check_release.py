@@ -7,17 +7,21 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote, urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from qq_tls_fixture import smoke_with_wss  # noqa: E402
 
 
 def hash_stream(stream) -> str:
     return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def verify_archive(archive: Path, *, smoke=False, commit=None) -> dict:
+def verify_archive(archive: Path, *, smoke=False, commit=None, require_qq_wss=False) -> dict:
     match = re.fullmatch(r"CueScope-(\d+\.\d+\.\d+)-win-x64\.zip", archive.name)
     if not match:
         raise ValueError("Unexpected portable ZIP name")
@@ -74,6 +78,17 @@ def verify_archive(archive: Path, *, smoke=False, commit=None) -> dict:
         counts = {key: regression["test_counts"][key] for key in ("tests", "failures", "errors", "skipped")}
         checks = {item.get("name") for item in regression.get("checks", []) if item.get("passed") is True}
         frozen = evidence("package-smoke")
+        wss = frozen.get("qq_wss_check")
+        if require_qq_wss or "qq_wss_check" in frozen:
+            if (not isinstance(wss, dict) or wss.get("backend") != "schannel"
+                    or wss.get("bound") is not True or wss.get("untrusted_rejected") is not True):
+                raise ValueError("Missing verified QQ WSS pairing and certificate rejection")
+            required_dlls = {"_internal/pyside6/plugins/tls/qschannelbackend.dll",
+                             "_internal/libcrypto-3.dll", "_internal/libssl-3.dll"}
+            forbidden_dlls = {"qopensslbackend.dll", "libcrypto-3-x64.dll", "libssl-3-x64.dll"}
+            main_dlls = {PurePosixPath(path).name for path in seen if path.startswith("_internal/")}
+            if not required_dlls <= seen or main_dlls & forbidden_dlls:
+                raise ValueError("Unexpected Qt TLS payload")
         capture = evidence("capture-component-self-test")
         pool = evidence("capture-pool-self-test")
         if (not all(type(n) is int and n >= 0 for n in counts.values()) or not counts["tests"]
@@ -99,12 +114,17 @@ def verify_archive(archive: Path, *, smoke=False, commit=None) -> dict:
                 bundle.extractall(tmp)
                 package = Path(tmp) / root
                 report = Path(tmp) / "self-check.json"
-                subprocess.run([package / "CueScope.exe", "--self-check", "--report", report],
-                               cwd=tmp, timeout=120, check=True)
+                if wss:
+                    smoke_with_wss(package / "CueScope.exe", report, cwd=Path(tmp))
+                else:
+                    subprocess.run([package / "CueScope.exe", "--self-check", "--report", report],
+                                   cwd=tmp, timeout=120, check=True)
                 data = json.loads(report.read_text(encoding="utf-8"))
+                if wss and data.get("qq_wss_check") != wss:
+                    raise ValueError("Extracted program failed its QQ WSS regression")
                 if data.get("passed") is not True or data.get("frozen") is not True or data.get("version") != version:
                     raise ValueError("Extracted program failed its offline self-check")
-    return {
+    summary = {
         "version": version, "tag": tag, "source_commit": source_commit,
         "archive_filename": archive.name, "archive_sha256": expected_sidecar.split(" ", 1)[0],
         "source_snapshot_sha256": info["source_snapshot_sha256"], "offline_test_counts": counts,
@@ -115,6 +135,9 @@ def verify_archive(archive: Path, *, smoke=False, commit=None) -> dict:
         "field_validation_pending": ["target application compatibility and occlusion", "five-window scheduling",
                                      "QQ/Feishu platform acceptance and phone visibility", "long-running stability"],
     }
+    if wss:
+        summary["qq_wss_check"] = {"backend": "schannel", "bound": True, "untrusted_rejected": True}
+    return summary
 
 
 def main():
@@ -123,9 +146,10 @@ def main():
     parser.add_argument("--commit", help="Require this exact source commit in the build identity")
     parser.add_argument("--write-summary", action="store_true", help="Write a redacted verification summary beside the ZIP")
     parser.add_argument("--smoke", action="store_true", help="Run the extracted build's isolated self-check")
+    parser.add_argument("--require-qq-wss", action="store_true", help="Require the encrypted binding release gate")
     args = parser.parse_args()
     archive = args.archive.resolve()
-    summary = verify_archive(archive, smoke=args.smoke, commit=args.commit)
+    summary = verify_archive(archive, smoke=args.smoke, commit=args.commit, require_qq_wss=args.require_qq_wss)
     sidecar = archive.with_suffix(".validation.json")
     if args.write_summary:
         sidecar.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8", newline="\n")

@@ -55,7 +55,16 @@ def make_temp_root(root: Path) -> None:
 class SpecRun:
     """执行一次 spec，记录四个构建步骤收到的参数。"""
 
-    def __init__(self, spec_path: Path) -> None:
+    def __init__(
+        self, spec_path: Path, *, analysis_binaries: list | None = None, analysis_datas: list | None = None
+    ) -> None:
+        if analysis_binaries is None:
+            analysis_binaries = [
+                ("PySide6/plugins/tls/qschannelbackend.dll", "synthetic/qschannelbackend.dll", "BINARY")
+            ]
+        self.analysis_binaries = analysis_binaries
+        self.analysis_datas = [] if analysis_datas is None else analysis_datas
+        self.collect_args: tuple = ()
         self.spec_path = spec_path
         self.analysis: dict = {}
         self.exe: dict = {}
@@ -65,6 +74,8 @@ class SpecRun:
     def run(self) -> SpecRun:
         def recorder(step: str, result):
             def capture(*args, **kwargs):
+                if step == "collect":
+                    self.collect_args = args
                 setattr(self, step, kwargs)
                 return result
 
@@ -73,7 +84,8 @@ class SpecRun:
         self.namespace = {
             "SPEC": str(self.spec_path),
             "Analysis": recorder(
-                "analysis", types.SimpleNamespace(pure=[], scripts=[], datas=[], binaries=[])
+                "analysis",
+                types.SimpleNamespace(pure=[], scripts=[], datas=self.analysis_datas, binaries=self.analysis_binaries),
             ),
             "PYZ": recorder("pyz", object()),
             "EXE": recorder("exe", "synthetic-exe"),
@@ -132,6 +144,23 @@ class SpecVersionResourceTests(unittest.TestCase):
         self.assertEqual(Path(run.version_argument).resolve(), self.build_version_info.resolve())
         self.assertNotIn("@@", self.build_version_info.read_text(encoding="utf-8"))
 
+    def test_deal_watch_spec_strips_external_openssl_and_keeps_cpython_ssl(self) -> None:
+        retained = [
+            ("PySide6/plugins/tls/qschannelbackend.dll", "synthetic/schannel.dll", "BINARY"),
+            ("libssl-3.dll", "synthetic/libssl-3.dll", "BINARY"),
+            ("libcrypto-3.dll", "synthetic/libcrypto-3.dll", "BINARY"),
+        ]
+        excluded = ["PySide6/plugins/tls/QOpenSSLBackend.dll", "libssl-3-x64.dll", "libcrypto-3-x64.dll"]
+        binaries = retained + [(name, f"synthetic/{name}", "BINARY") for name in excluded]
+        model = ("models/sample.onnx", "synthetic/sample.onnx", "DATA")
+        datas = [model] + [(f"nested/{name}", f"synthetic/{name}", "DATA") for name in excluded]
+        run = SpecRun(self.prepare_spec("deal_watch.spec"), analysis_binaries=binaries, analysis_datas=datas).run()
+        self.assertEqual(run.collect_args[1], retained)
+        self.assertEqual(run.collect_args[2], [model])
+
+    def test_deal_watch_spec_requires_schannel_plugin(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "Schannel"):
+            SpecRun(self.prepare_spec("deal_watch.spec"), analysis_binaries=[]).run()
 
     def test_product_name_follows_pyproject_version(self) -> None:
         """产物目录名与版本资源必须来自同一次读到的版本。"""

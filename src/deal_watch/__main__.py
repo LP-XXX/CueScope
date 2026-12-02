@@ -56,8 +56,11 @@ def main() -> None:
     parser.add_argument("--minimized", action="store_true", help="启动后仅显示托盘")
     parser.add_argument("--local-demo", action="store_true", help="生成示例、离线识别并显示本地提醒")
     parser.add_argument("--self-check", action="store_true", help="隔离离线自检，不读取用户配置或发送通知")
+    parser.add_argument("--qq-wss-fixture", type=Path, help="本机 WSS 测试证书目录，仅用于 --self-check")
     parser.add_argument("--report", type=Path, help="自检 JSON 报告路径")
     args = parser.parse_args()
+    if args.qq_wss_fixture is not None and (not args.self_check or args.local_demo):
+        parser.error("--qq-wss-fixture 仅适用于 --self-check")
     enable_dpi_awareness()
     if args.local_demo:
         from deal_watch.ui.local_demo import run_demo
@@ -109,7 +112,9 @@ def main() -> None:
     if args.self_check:
         from deal_watch.self_check import run_self_check
 
-        raise SystemExit(run_self_check(app, application_base_dir(), args.report))
+        raise SystemExit(run_self_check(
+            app, application_base_dir(), args.report, qq_wss_fixture=args.qq_wss_fixture,
+        ))
     identity = hashlib.sha256(getpass.getuser().encode("utf-8")).hexdigest()[:12]
     name = f"DealWatch-{identity}"
     probe = QLocalSocket()

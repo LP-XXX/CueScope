@@ -1,6 +1,9 @@
+import importlib.util
+import sys
 import time
 from dataclasses import asdict, replace
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 import pytest
 from PySide6.QtCore import QEventLoop, QTimer
@@ -13,6 +16,7 @@ from deal_watch.delivery_routes import DeliveryRoutes
 from deal_watch.notify import NotifyError, RelayDeliveryRejected, UnknownNotifyError
 from deal_watch.qq_notify import PushPlusClient, QQClient, QQTarget, validate_settings
 from deal_watch.storage import Storage
+from deal_watch.ui import qq_binding
 from deal_watch.ui.qq_binding import BindingThread, matching_recipient
 
 
@@ -26,6 +30,67 @@ def test_only_matching_binding_event_reveals_recipient():
     private = {"op": 0, "t": "C2C_MESSAGE_CREATE",
                "d": {"author": {"user_openid": "test-user"}, "content": challenge}}
     assert matching_recipient(private, "user", challenge) == "test-user"
+
+
+def test_qq_encrypted_wss_binding_accepts_trusted_ca_and_rejects_untrusted():
+    from deal_watch.qq_tls_check import check_encrypted_binding
+
+    app = QApplication.instance() or QApplication([])
+    fixture_tool = Path(__file__).resolve().parents[1] / "tools" / "qq_tls_fixture.py"
+    spec = importlib.util.spec_from_file_location("qq_tls_fixture", fixture_tool)
+    fixture = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fixture)
+    with fixture.qq_tls_fixture() as folder:
+        result = check_encrypted_binding(folder)
+    app.processEvents()
+    assert result["bound"] is True
+    assert result["untrusted_rejected"] is True
+    if sys.platform == "win32":
+        assert result["backend"] == "schannel"
+    else:
+        assert result["backend"]
+
+
+def test_binding_fails_fast_when_tls_backend_unavailable(monkeypatch):
+    monkeypatch.setattr(qq_binding, "binding_tls_ready", lambda: False)
+    request = Mock(side_effect=AssertionError("unexpected QQ request"))
+    monkeypatch.setattr(qq_notify, "_request", request)
+    monkeypatch.setattr(qq_binding, "_request", request)
+    worker = BindingThread("sample", "secret", "user")
+    errors = []
+    worker.failed.connect(errors.append)
+    worker.run()
+    request.assert_not_called()
+    assert errors == ["无法启用安全连接。请完整解压 CueScope 便携包，核对 Windows TLS 组件后再试。"]
+
+
+@pytest.mark.parametrize("platform, selected, supports, expected", [
+    ("win32", True, True, True),
+    ("win32", False, True, False),
+    ("win32", True, False, False),
+    ("linux", False, True, True),
+    ("linux", False, False, False),
+])
+def test_binding_tls_ready_selects_schannel_only_on_windows(monkeypatch, platform, selected, supports, expected):
+    socket = Mock()
+    socket.setActiveBackend.return_value = selected
+    socket.supportsSsl.return_value = supports
+    monkeypatch.setattr(qq_binding, "QSslSocket", socket)
+    monkeypatch.setattr(qq_binding.sys, "platform", platform)
+    qq_binding.binding_tls_ready.cache_clear()
+    try:
+        assert qq_binding.binding_tls_ready() is expected
+        assert qq_binding.binding_tls_ready() is expected
+        if platform == "win32":
+            socket.setActiveBackend.assert_called_once_with("schannel")
+        else:
+            socket.setActiveBackend.assert_not_called()
+        if platform == "win32" and not selected:
+            socket.supportsSsl.assert_not_called()
+        else:
+            socket.supportsSsl.assert_called_once_with()
+    finally:
+        qq_binding.binding_tls_ready.cache_clear()
 
 
 def test_qq_gateway_handshake_and_single_use_binding_on_loopback():

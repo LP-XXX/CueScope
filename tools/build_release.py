@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from checksums import file_hash  # noqa: E402
+from qq_tls_fixture import smoke_with_wss  # noqa: E402
 from verify import source_hashes  # noqa: E402
 
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
@@ -103,8 +104,7 @@ def main() -> None:
         raise ValueError("Public source changed during the build or regression run")
     main_exe = dist / "CueScope.exe"
     component = dist / "capture-component/DealWatchCapture.exe"
-    subprocess.run([main_exe, "--self-check", "--report", evidence / f"package-smoke-{VERSION}.json"],
-                   cwd=run, env=env, check=True, timeout=120)
+    smoke_with_wss(main_exe, evidence / f"package-smoke-{VERSION}.json", cwd=run, env=env)
     check_capture_pool(component, evidence / f"capture-pool-self-test-{VERSION}.json")
     info = {"kind": "candidate_build_identity", "version": VERSION, "release_tag": args.tag,
             "source_commit": commit, "main_sha256": file_hash(main_exe),
@@ -113,7 +113,7 @@ def main() -> None:
     staged_archive = run / archive.name
     tool("finalize_package.py", "--dist-root", run, "--archive", staged_archive, "--evidence-dir", evidence)
     provenance = ["--commit", commit] if commit else []
-    tool("check_release.py", "--archive", staged_archive, "--smoke", "--write-summary", *provenance)
+    tool("check_release.py", "--archive", staged_archive, "--smoke", "--require-qq-wss", "--write-summary", *provenance)
     promoted = []
     try:
         for attachment in attachments:
