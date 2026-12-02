@@ -24,10 +24,6 @@ CueScope 是一款 Windows 窗口文字监测工具。它定时对指定窗口�
 
 详细步骤见 [QUICK_START.md](QUICK_START.md)，QQ 通知的配置方式见 [docs/QQ-NOTIFICATIONS.md](docs/QQ-NOTIFICATIONS.md)。
 
-![CueScope 主界面：监控任务、目标窗口 OCR 原文、规则匹配与通知记录](docs/media/cuescope-tasks.png)
-
-> 上图使用人工生成的示例文字，识别原文与命中结果由本地 OCR 和短语规则实际产生。
-
 ## 开发
 
 - 技术栈：Python 3.11、PySide6、本地 OCR；主程序与 Windows 采集组件使用独立的锁定环境。
